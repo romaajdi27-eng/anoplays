@@ -1,4 +1,5 @@
-﻿package com.openwave.app
+
+package com.openwave.app
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -17,11 +18,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import java.net.URLEncoder
 
 data class Track(
     val title: String,
@@ -30,27 +33,37 @@ data class Track(
 )
 
 class MainActivity : ComponentActivity() {
-    private val client = OkHttpClient()
+
+    private lateinit var player: ExoPlayer
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val player = ExoPlayer.Builder(this).build()
+        player = ExoPlayer.Builder(this).build()
 
         setContent {
             OpenWaveApp(
                 onPlay = { track ->
-                    player.setMediaItem(MediaItem.fromUri(track.url))
+                    player.setMediaItem(
+                        MediaItem.fromUri(track.url)
+                    )
                     player.prepare()
                     player.play()
                 }
             )
         }
     }
+
+    override fun onDestroy() {
+        player.release()
+        super.onDestroy()
+    }
 }
 
 @Composable
-fun OpenWaveApp(onPlay: (Track) -> Unit) {
+fun OpenWaveApp(
+    onPlay: (Track) -> Unit
+) {
     var query by remember { mutableStateOf("") }
     var tracks by remember { mutableStateOf(emptyList<Track>()) }
     var loading by remember { mutableStateOf(false) }
@@ -67,162 +80,229 @@ fun OpenWaveApp(onPlay: (Track) -> Unit) {
         )
     ) {
         Column(
-            Modifier
+            modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
                 .padding(20.dp)
         ) {
+
             Text(
-                "OpenWave",
+                text = "OpenWave",
                 color = Color.White,
                 fontSize = 30.sp
             )
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Поиск музыки") },
+                placeholder = {
+                    Text("Поиск музыки")
+                },
                 singleLine = true
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Button(
                 onClick = {
-                    loading = true
-                    error = ""
-                    tracks = emptyList()
+                    if (query.isBlank()) {
+                        error = "Введите название песни"
+                    } else {
+                        loading = true
+                        error = ""
+                        tracks = emptyList()
 
-                    scope.launch {
-                        try {
-                            tracks = searchTracks(query)
-                            if (tracks.isEmpty()) {
-                                error = "Ничего не найдено"
+                        scope.launch {
+                            try {
+                                tracks = searchTracks(query)
+
+                                if (tracks.isEmpty()) {
+                                    error = "Ничего не найдено"
+                                }
+                            } catch (e: Exception) {
+                                error = "Ошибка поиска: ${e.message}"
+                            } finally {
+                                loading = false
                             }
-                        } catch (e: Exception) {
-                            error = "Ошибка поиска: ${e.message}"
-                        } finally {
-                            loading = false
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !loading
             ) {
                 Text("Найти")
             }
 
+            Spacer(modifier = Modifier.height(12.dp))
+
             if (loading) {
                 CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                    modifier = Modifier.align(
+                        Alignment.CenterHorizontally
+                    ),
+                    color = Color.White
                 )
             }
 
             if (error.isNotBlank()) {
-                Text(error, color = Color.Red)
+                Text(
+                    text = error,
+                    color = Color.Red
+                )
             }
 
-            LazyColumn {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize()
+            ) {
                 items(tracks) { track ->
+
                     Row(
-                        Modifier
+                        modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onPlay(track) }
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(track.title, color = Color.White)
-                            Text(track.artist, color = Color.Gray)
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    onPlay(track)
+                                }
+                        ) {
+                            Text(
+                                text = track.title,
+                                color = Color.White
+                            )
+
+                            Text(
+                                text = track.artist,
+                                color = Color.Gray
+                            )
                         }
 
                         Text(
-                            if (track.title in favorites) "?" else "?",
+                            text = if (
+                                track.url in favorites
+                            ) "★" else "☆",
                             color = Color.White,
                             modifier = Modifier.clickable {
                                 favorites =
-                                    if (track.title in favorites)
-                                        favorites - track.title
-                                    else favorites + track.title
+                                    if (track.url in favorites) {
+                                        favorites - track.url
+                                    } else {
+                                        favorites + track.url
+                                    }
                             }
                         )
                     }
 
-                    HorizontalDivider(color = Color.DarkGray)
+                    HorizontalDivider(
+                        color = Color.DarkGray
+                    )
                 }
             }
         }
     }
 }
 
-suspend fun searchTracks(query: String): List<Track> =
-    withContext(Dispatchers.IO) {
-        val client = OkHttpClient()
-        val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-        val result = mutableListOf<Track>()
+suspend fun searchTracks(
+    query: String
+): List<Track> = withContext(Dispatchers.IO) {
 
-        // Audius
-        try {
-            val request = Request.Builder()
-                .url("https://discoveryprovider.audius.co/v1/tracks/search?query=$encoded&limit=20")
-                .build()
+    val client = OkHttpClient()
+    val encoded = URLEncoder.encode(query, "UTF-8")
+    val result = mutableListOf<Track>()
 
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val json = JSONObject(response.body!!.string())
-                    val data = json.getJSONArray("data")
+    // Audius
+    try {
+        val request = Request.Builder()
+            .url(
+                "https://discoveryprovider.audius.co/v1/tracks/search?query=$encoded&limit=20"
+            )
+            .build()
 
-                    for (i in 0 until data.length()) {
-                        val item = data.getJSONObject(i)
-                        val id = item.getString("id")
-                        val title = item.optString("title", "Без названия")
-                        val artist = item.optJSONObject("user")
-                            ?.optString("name", "Audius") ?: "Audius"
+        client.newCall(request).execute().use { response ->
 
-                        result.add(
-                            Track(
-                                title,
-                                artist,
-                                "https://discoveryprovider.audius.co/v1/tracks/$id/stream"
-                            )
+            if (response.isSuccessful) {
+                val json = JSONObject(
+                    response.body!!.string()
+                )
+
+                val data = json.getJSONArray("data")
+
+                for (i in 0 until data.length()) {
+                    val item = data.getJSONObject(i)
+
+                    val id = item.getString("id")
+                    val title = item.optString(
+                        "title",
+                        "Без названия"
+                    )
+
+                    val artist = item.optJSONObject("user")
+                        ?.optString("name", "Audius")
+                        ?: "Audius"
+
+                    result.add(
+                        Track(
+                            title = title,
+                            artist = artist,
+                            url = "https://discoveryprovider.audius.co/v1/tracks/$id/stream"
                         )
-                    }
+                    )
                 }
             }
-        } catch (_: Exception) {
         }
-
-        // Internet Archive
-        try {
-            val request = Request.Builder()
-                .url("https://archive.org/advancedsearch.php?q=$encoded&fl[]=identifier&fl[]=title&rows=10&page=1&output=json")
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val json = JSONObject(response.body!!.string())
-                    val docs = json.getJSONObject("response")
-                        .getJSONArray("docs")
-
-                    for (i in 0 until docs.length()) {
-                        val item = docs.getJSONObject(i)
-                        val id = item.optString("identifier")
-                        if (id.isBlank()) continue
-
-                        result.add(
-                            Track(
-                                item.optString("title", id),
-                                "Internet Archive",
-                                "https://archive.org/download/$id"
-                            )
-                        )
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-
-        result
+    } catch (_: Exception) {
+        // Audius временно недоступен
     }
+
+    // Internet Archive
+    try {
+        val request = Request.Builder()
+            .url(
+                "https://archive.org/advancedsearch.php?q=$encoded&fl[]=identifier&fl[]=title&rows=10&page=1&output=json"
+            )
+            .build()
+
+        client.newCall(request).execute().use { response ->
+
+            if (response.isSuccessful) {
+                val json = JSONObject(
+                    response.body!!.string()
+                )
+
+                val docs = json
+                    .getJSONObject("response")
+                    .getJSONArray("docs")
+
+                for (i in 0 until docs.length()) {
+                    val item = docs.getJSONObject(i)
+
+                    val id = item.optString("identifier")
+
+                    if (id.isBlank()) continue
+
+                    result.add(
+                        Track(
+                            title = item.optString(
+                                "title",
+                                id
+                            ),
+                            artist = "Internet Archive",
+                            url = "https://archive.org/download/$id"
+                        )
+                    )
+                }
+            }
+        }
+    } catch (_: Exception) {
+        // Internet Archive временно недоступен
+    }
+
+    result
+}
